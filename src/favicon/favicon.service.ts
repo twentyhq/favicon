@@ -14,7 +14,13 @@ import {
 } from './favicon.constants';
 import { Favicon } from './interfaces/favicon.interface';
 import { ImageManipulation } from './utils/image-manipulation';
+import { assertImageIsSafeToDecode } from './utils/assert-image-is-safe-to-decode';
+import { runImageTaskExclusively } from './utils/run-image-task-exclusively';
 import icoToPng from 'ico-to-png';
+
+// Every download is a new buffer, so libvips' cache never gets a hit and only
+// keeps decoded images in memory.
+sharp.cache(false);
 
 @Injectable()
 export class FaviconService {
@@ -93,12 +99,15 @@ export class FaviconService {
     }
 
     const faviconFiles: Array<Favicon> = [];
-    const faviconFetchPromises = faviconUrls.map((url): Promise<Favicon> => {
-      return this.getImageFromUrl(url).catch((error) => {
-        console.error(error);
-        return null;
-      });
-    });
+    const uniqueFaviconUrls = [...new Set(faviconUrls)];
+    const faviconFetchPromises = uniqueFaviconUrls.map(
+      (url): Promise<Favicon> => {
+        return this.getImageFromUrl(url).catch((error) => {
+          console.error(error);
+          return null;
+        });
+      },
+    );
 
     for (const promise of faviconFetchPromises) {
       await new Promise((r) => setTimeout(r, 500));
@@ -126,11 +135,12 @@ export class FaviconService {
       ) {
         continue;
       }
-      const convertedFile =
-        await ImageManipulation.convertFaviconFileToPngAndResize(
+      const convertedFile = await runImageTaskExclusively(() =>
+        ImageManipulation.convertFaviconFileToPngAndResize(
           smallestLargerThanSize,
           targetSize,
-        );
+        ),
+      );
 
       convertedFiles.push(convertedFile);
     }
@@ -151,7 +161,14 @@ export class FaviconService {
       responseType: 'arraybuffer',
     });
 
-    let buffer = Buffer.from(response.data);
+    return runImageTaskExclusively(() =>
+      this.decodeImage(url, Buffer.from(response.data)),
+    );
+  }
+
+  private async decodeImage(url: string, buffer: Buffer): Promise<Favicon> {
+    await assertImageIsSafeToDecode(buffer);
+
     if (
       ImageManipulation.isIcoFile(buffer) ||
       ImageManipulation.isSVGFile(buffer) ||
